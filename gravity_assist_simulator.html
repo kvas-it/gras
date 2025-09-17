@@ -133,6 +133,21 @@
             <button id="reverse">Reverse</button>
         </div>
 
+        <div class="buttons" style="margin-top: 10px;">
+            <button id="stepBackward">Step Back</button>
+            <button id="stepForward">Step Forward</button>
+        </div>
+
+        <div class="control-group" style="margin-top: 15px; padding-top: 10px; border-top: 1px solid #0088ff;">
+            <label>Simulation Speed:</label>
+            <div class="buttons">
+                <button class="speed-btn active" data-speed="1.0">1.00x</button>
+                <button class="speed-btn" data-speed="0.5">0.50x</button>
+                <button class="speed-btn" data-speed="0.25">0.25x</button>
+                <button class="speed-btn" data-speed="0.1">0.10x</button>
+            </div>
+        </div>
+
         <div style="margin-top: 10px; font-size: 10px;">
             <label>
                 <input type="checkbox" id="showTrails" checked> Show Trails
@@ -140,10 +155,12 @@
         </div>
 
         <div style="margin-top: 15px; padding-top: 10px; border-top: 1px solid #0088ff;">
-            <div style="font-size: 11px; margin-bottom: 5px;">Current Spaceship Speed:</div>
+            <div style="font-size: 11px; margin-bottom: 5px;">Sun Frame Spacecraft Velocity:</div>
             <div id="currentSpaceshipSpeed" style="font-size: 14px; color: #44ff44; font-weight: bold;">0</div>
-            <div style="font-size: 11px; margin-bottom: 3px; margin-top: 8px;">Relative to Planet:</div>
+            <div style="font-size: 11px; margin-bottom: 3px; margin-top: 8px;">Velocity Relative to Planet:</div>
             <div id="relativeSpaceshipSpeed" style="font-size: 14px; color: #aa44ff; font-weight: bold;">0</div>
+            <div style="font-size: 11px; margin-bottom: 3px; margin-top: 8px;">Distance Between Spacecraft and Planet:</div>
+            <div id="spaceshipPlanetDistance" style="font-size: 14px; color: #ffaa44; font-weight: bold;">0</div>
         </div>
     </div>
 
@@ -181,17 +198,97 @@
         resizeCanvas();
         window.addEventListener('resize', resizeCanvas);
 
+        // Load images
+        const jupiterImage = new Image();
+        const satelliteImage = new Image();
+        const explosionImage = new Image();
+        let imagesLoaded = 0;
+        const requiredImages = 2; // Only Jupiter and satellite are required
+        let explosionImageLoaded = false;
+
+        // Collision and explosion state
+        let collisionOccurred = false;
+        let explosionStartTime = 0;
+        let explosionDuration = 1000; // 1 second explosion
+        let explosionAlpha = 0;
+        let explosionX = 0;
+        let explosionY = 0;
+
+        function onRequiredImageLoad() {
+            imagesLoaded++;
+            console.log(`Image loaded: ${imagesLoaded}/${requiredImages}`);
+            if (imagesLoaded === requiredImages) {
+                console.log('All required images loaded, starting simulation');
+                // Required images loaded, can start simulation
+                initializeObjects();
+                updateValueDisplays();
+                requestAnimationFrame(animate);
+            }
+        }
+
+        function onImageError(imageName) {
+            console.error(`Failed to load image: ${imageName}`);
+            // Still count as loaded to prevent blocking
+            onRequiredImageLoad();
+        }
+
+        function onExplosionImageLoad() {
+            explosionImageLoaded = true;
+        }
+
+        function onExplosionImageError() {
+            console.warn('Explosion image failed to load - explosions will not be visible');
+            explosionImageLoaded = false;
+        }
+
+        jupiterImage.onload = onRequiredImageLoad;
+        jupiterImage.onerror = () => onImageError('jupiter.png');
+        satelliteImage.onload = onRequiredImageLoad;
+        satelliteImage.onerror = () => onImageError('satellite.png');
+        explosionImage.onload = onExplosionImageLoad;
+        explosionImage.onerror = onExplosionImageError;
+        
+        console.log('Starting to load images...');
+        jupiterImage.src = 'images/jupiter.png';
+        satelliteImage.src = 'images/satellite.png';
+        explosionImage.src = 'images/explosion.png';
+
+        // Fallback: if images don't load within 3 seconds, start anyway
+        setTimeout(() => {
+            if (imagesLoaded < requiredImages) {
+                console.warn('Images taking too long to load, starting simulation anyway');
+                initializeObjects();
+                updateValueDisplays();
+                requestAnimationFrame(animate);
+            }
+        }, 3000);
+
         // Simulation state
         let isPlaying = false;
         let timeDirection = 1;
+        let timeScale = 1.0; // Speed multiplier: 1.0 = normal, 0.5 = 50%, 0.25 = 25%, 0.1 = 10%
         let showTrails = true;
+        let spacecraftActive = true; // Track if spacecraft is still active (not exploded)
 
         // Physics constants
         const G = 50000; // Gravitational constant (scaled for visualization)
 
+        // Helper function to draw arrow heads
+        function drawArrowHead(ctx, fromX, fromY, toX, toY, headLength = 8) {
+            const angle = Math.atan2(toY - fromY, toX - fromX);
+            
+            // Draw the arrow head
+            ctx.beginPath();
+            ctx.moveTo(toX, toY);
+            ctx.lineTo(toX - headLength * Math.cos(angle - Math.PI / 6), toY - headLength * Math.sin(angle - Math.PI / 6));
+            ctx.moveTo(toX, toY);
+            ctx.lineTo(toX - headLength * Math.cos(angle + Math.PI / 6), toY - headLength * Math.sin(angle + Math.PI / 6));
+            ctx.stroke();
+        }
+
         // Objects
         class CelestialBody {
-            constructor(x, y, vx, vy, mass, radius, color) {
+            constructor(x, y, vx, vy, mass, radius, color, image = null) {
                 this.x = x;
                 this.y = y;
                 this.vx = vx;
@@ -199,19 +296,20 @@
                 this.mass = mass;
                 this.radius = radius;
                 this.color = color;
+                this.image = image;
                 this.trail = [];
                 this.ax = 0;
                 this.ay = 0;
             }
 
             update(dt) {
-                // Update position
-                this.x += this.vx * dt * timeDirection;
-                this.y += this.vy * dt * timeDirection;
-
-                // Update velocity
+                // Update velocity first (symplectic Euler for better energy conservation)
                 this.vx += this.ax * dt * timeDirection;
                 this.vy += this.ay * dt * timeDirection;
+
+                // Then update position with new velocity
+                this.x += this.vx * dt * timeDirection;
+                this.y += this.vy * dt * timeDirection;
 
                 // Add to trail
                 if (showTrails && Math.random() < 0.3) {
@@ -227,6 +325,12 @@
             }
 
             draw(planet = null) {
+                // Only draw if spacecraft is active (for spacecraft) or always draw (for planet)
+                const isSpacecraft = this.color === '#ff4444';
+                if (isSpacecraft && !spacecraftActive) {
+                    return; // Don't draw exploded spacecraft
+                }
+
                 // Draw trail
                 if (showTrails && this.trail.length > 1) {
                     ctx.strokeStyle = 'rgba(255, 255, 255, 0.3)';
@@ -240,40 +344,94 @@
                 }
 
                 // Draw body
-                ctx.fillStyle = this.color;
-                ctx.beginPath();
-                ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
-                ctx.fill();
-
-                // Draw velocity vector
-                const velocityScale = 0.5;
-                ctx.strokeStyle = '#44ff44';
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(this.x, this.y);
-                ctx.lineTo(this.x + this.vx * velocityScale, this.y + this.vy * velocityScale);
-                ctx.stroke();
-
-                // Draw relative velocity vector (only for spaceship)
-                if (planet && this.color === '#ff4444') { // Only for spaceship (red)
-                    const relativeVx = this.vx - planet.vx;
-                    const relativeVy = this.vy - planet.vy;
-                    ctx.strokeStyle = '#aa44ff'; // Purple color
-                    ctx.lineWidth = 2;
+                if (this.image && this.image.complete) {
+                    const imageSize = this.radius * 2;
+                    ctx.drawImage(this.image, this.x - this.radius, this.y - this.radius, imageSize, imageSize);
+                } else {
+                    // Fallback to circle if image not loaded
+                    ctx.fillStyle = this.color;
                     ctx.beginPath();
-                    ctx.moveTo(this.x, this.y);
-                    ctx.lineTo(this.x + relativeVx * velocityScale, this.y + relativeVy * velocityScale);
-                    ctx.stroke();
+                    ctx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+                    ctx.fill();
                 }
 
-                // Draw acceleration vector
-                const accelScale = 1;
-                ctx.strokeStyle = '#ffaa00';
-                ctx.lineWidth = 2;
-                ctx.beginPath();
-                ctx.moveTo(this.x, this.y);
-                ctx.lineTo(this.x + this.ax * accelScale, this.y + this.ay * accelScale);
-                ctx.stroke();
+                // Draw velocity vector (only if spacecraft is active)
+                const velocityScale = 0.5;
+                if (!isSpacecraft || spacecraftActive) {
+                    const velocityMagnitude = Math.sqrt(this.vx * this.vx + this.vy * this.vy);
+                    if (velocityMagnitude > 0) {
+                        // Normalize velocity vector and multiply by radius to start from edge
+                        const normalizedVx = this.vx / velocityMagnitude;
+                        const normalizedVy = this.vy / velocityMagnitude;
+                        const startX = this.x + normalizedVx * this.radius;
+                        const startY = this.y + normalizedVy * this.radius;
+                        const endX = startX + this.vx * velocityScale;
+                        const endY = startY + this.vy * velocityScale;
+                        
+                        ctx.strokeStyle = '#44ff44';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.moveTo(startX, startY);
+                        ctx.lineTo(endX, endY);
+                        ctx.stroke();
+                        
+                        // Draw arrow head
+                        drawArrowHead(ctx, startX, startY, endX, endY);
+                    }
+                }
+
+                // Draw relative velocity vector (only for active spaceship)
+                if (planet && this.color === '#ff4444' && spacecraftActive) { // Only for spaceship (red)
+                    const relativeVx = this.vx - planet.vx;
+                    const relativeVy = this.vy - planet.vy;
+                    const relativeMagnitude = Math.sqrt(relativeVx * relativeVx + relativeVy * relativeVy);
+                    
+                    if (relativeMagnitude > 0) {
+                        // Start from edge in direction of relative velocity
+                        const normalizedRelVx = relativeVx / relativeMagnitude;
+                        const normalizedRelVy = relativeVy / relativeMagnitude;
+                        const startX = this.x + normalizedRelVx * this.radius;
+                        const startY = this.y + normalizedRelVy * this.radius;
+                        const endX = startX + relativeVx * velocityScale;
+                        const endY = startY + relativeVy * velocityScale;
+                        
+                        ctx.strokeStyle = '#aa44ff'; // Purple color
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.moveTo(startX, startY);
+                        ctx.lineTo(endX, endY);
+                        ctx.stroke();
+                        
+                        // Draw arrow head
+                        drawArrowHead(ctx, startX, startY, endX, endY);
+                    }
+                }
+
+                // Draw acceleration vector (only if spacecraft is active)
+                if (!isSpacecraft || spacecraftActive) {
+                    const accelScale = 1;
+                    const accelMagnitude = Math.sqrt(this.ax * this.ax + this.ay * this.ay);
+                    
+                    if (accelMagnitude > 0) {
+                        // Start from edge in direction of acceleration
+                        const normalizedAx = this.ax / accelMagnitude;
+                        const normalizedAy = this.ay / accelMagnitude;
+                        const startX = this.x + normalizedAx * this.radius;
+                        const startY = this.y + normalizedAy * this.radius;
+                        const endX = startX + this.ax * accelScale;
+                        const endY = startY + this.ay * accelScale;
+                        
+                        ctx.strokeStyle = '#ffaa00';
+                        ctx.lineWidth = 2;
+                        ctx.beginPath();
+                        ctx.moveTo(startX, startY);
+                        ctx.lineTo(endX, endY);
+                        ctx.stroke();
+                        
+                        // Draw arrow head
+                        drawArrowHead(ctx, startX, startY, endX, endY);
+                    }
+                }
             }
         }
 
@@ -281,6 +439,13 @@
         let spaceship, planet;
 
         function initializeObjects() {
+            console.log('Initializing objects...');
+            
+            // Reset all state
+            spacecraftActive = true;
+            collisionOccurred = false;
+            explosionAlpha = 0;
+            
             const spaceshipSpeed = parseInt(document.getElementById('spaceshipSpeed').value);
             const planetSpeed = parseInt(document.getElementById('planetSpeed').value);
             const planetMass = parseInt(document.getElementById('planetMass').value);
@@ -297,8 +462,9 @@
                 vx,                  // vx - horizontal component based on angle
                 vy,                  // vy - vertical component based on angle
                 1,                   // mass (small compared to planet)
-                5,                   // radius
-                '#ff4444'            // red color
+                15,                  // radius (increased for better visibility)
+                '#ff4444',           // red color
+                satelliteImage       // satellite image
             );
 
             planet = new CelestialBody(
@@ -307,9 +473,12 @@
                 planetSpeed,         // vx - moving right
                 0,                   // vy - no vertical movement
                 planetMass,          // mass
-                20,                  // radius
-                '#4488ff'            // blue color
+                40,                  // radius (increased for better visibility)
+                '#4488ff',           // blue color
+                jupiterImage         // Jupiter image
             );
+            
+            console.log('Objects initialized:', {spacecraftActive, spaceship: !!spaceship, planet: !!planet});
         }
 
         // Physics calculations
@@ -329,40 +498,142 @@
             return {fx, fy};
         }
 
+        // Collision detection
+        function checkCollision() {
+            if (!spacecraftActive || collisionOccurred) return false;
+            
+            const dx = spaceship.x - planet.x;
+            const dy = spaceship.y - planet.y;
+            const distance = Math.sqrt(dx * dx + dy * dy);
+            
+            // Check if spacecraft overlaps with planet
+            return distance < (spaceship.radius + planet.radius - 5); // Small buffer for better collision feel
+        }
+
+        function triggerExplosion() {
+            if (collisionOccurred) return;
+            
+            collisionOccurred = true;
+            explosionStartTime = performance.now();
+            explosionX = spaceship.x;
+            explosionY = spaceship.y;
+            
+            // Delay spacecraft disappearance slightly for better visual effect
+            setTimeout(() => {
+                spacecraftActive = false;
+            }, 50); // 50ms delay
+        }
+
         function updatePhysics(dt) {
-            // Calculate gravitational force between spaceship and planet
-            const force = calculateGravitationalForce(spaceship, planet);
+            // Debug: log physics update
+            if (Math.random() < 0.01) { // Only log occasionally to avoid spam
+                console.log('updatePhysics called:', {dt, spacecraftActive, collisionOccurred});
+            }
+            
+            // Check for collision before physics update
+            if (checkCollision()) {
+                triggerExplosion();
+                return;
+            }
 
-            // Apply force to spaceship (planet is not affected as per requirements)
-            spaceship.ax = force.fx / spaceship.mass;
-            spaceship.ay = force.fy / spaceship.mass;
+            // Only update spacecraft physics if it's still active
+            if (spacecraftActive) {
+                // Calculate gravitational force between spaceship and planet
+                const force = calculateGravitationalForce(spaceship, planet);
 
-            // Planet has no acceleration (as per requirements)
+                // Apply force to spaceship (planet is not affected as per requirements)
+                spaceship.ax = force.fx / spaceship.mass;
+                spaceship.ay = force.fy / spaceship.mass;
+
+                // Update spaceship
+                spaceship.update(dt);
+            }
+
+            // Planet always updates (unaffected by collision)
             planet.ax = 0;
             planet.ay = 0;
-
-            // Update positions and velocities
-            spaceship.update(dt);
             planet.update(dt);
         }
 
+        // Update explosion animation
+        function updateExplosion(currentTime) {
+            if (!collisionOccurred) return;
+            
+            const elapsed = currentTime - explosionStartTime;
+            
+            if (elapsed < explosionDuration) {
+                // Fade in for first half, fade out for second half
+                const progress = elapsed / explosionDuration;
+                if (progress < 0.5) {
+                    explosionAlpha = progress * 2; // Fade in
+                } else {
+                    explosionAlpha = (1 - progress) * 2; // Fade out
+                }
+                explosionAlpha = Math.max(0, Math.min(1, explosionAlpha));
+            } else {
+                explosionAlpha = 0;
+            }
+        }
+
         // Rendering
-        function render() {
+        function render(currentTime) {
             ctx.fillStyle = '#000';
             ctx.fillRect(0, 0, canvas.width, canvas.height);
 
             planet.draw();
             spaceship.draw(planet);
 
-            // Update current spaceship speed display
-            const currentSpeed = Math.sqrt(spaceship.vx * spaceship.vx + spaceship.vy * spaceship.vy);
-            document.getElementById('currentSpaceshipSpeed').textContent = Math.round(currentSpeed);
+            // Draw explosion if active and image is loaded
+            if (collisionOccurred && explosionAlpha > 0 && explosionImageLoaded && explosionImage.complete) {
+                ctx.save();
+                ctx.globalAlpha = explosionAlpha;
+                const explosionSize = 80; // Size of explosion
+                ctx.drawImage(
+                    explosionImage, 
+                    explosionX - explosionSize/2, 
+                    explosionY - explosionSize/2, 
+                    explosionSize, 
+                    explosionSize
+                );
+                ctx.restore();
+            } else if (collisionOccurred && explosionAlpha > 0 && !explosionImageLoaded) {
+                // Fallback: draw a simple explosion effect
+                ctx.save();
+                ctx.globalAlpha = explosionAlpha;
+                ctx.fillStyle = '#ff6600';
+                ctx.beginPath();
+                ctx.arc(explosionX, explosionY, 40 * explosionAlpha, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.fillStyle = '#ffaa00';
+                ctx.beginPath();
+                ctx.arc(explosionX, explosionY, 25 * explosionAlpha, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.restore();
+            }
 
-            // Update relative spaceship speed display
-            const relativeVx = spaceship.vx - planet.vx;
-            const relativeVy = spaceship.vy - planet.vy;
-            const relativeSpeed = Math.sqrt(relativeVx * relativeVx + relativeVy * relativeVy);
-            document.getElementById('relativeSpaceshipSpeed').textContent = Math.round(relativeSpeed);
+            // Update displays
+            if (spacecraftActive) {
+                // Update current spaceship speed display
+                const currentSpeed = Math.sqrt(spaceship.vx * spaceship.vx + spaceship.vy * spaceship.vy);
+                document.getElementById('currentSpaceshipSpeed').textContent = Math.round(currentSpeed);
+
+                // Update relative spaceship speed display
+                const relativeVx = spaceship.vx - planet.vx;
+                const relativeVy = spaceship.vy - planet.vy;
+                const relativeSpeed = Math.sqrt(relativeVx * relativeVx + relativeVy * relativeVy);
+                document.getElementById('relativeSpaceshipSpeed').textContent = Math.round(relativeSpeed);
+
+                // Update distance between spacecraft and planet display
+                const dx = spaceship.x - planet.x;
+                const dy = spaceship.y - planet.y;
+                const distance = Math.sqrt(dx * dx + dy * dy);
+                document.getElementById('spaceshipPlanetDistance').textContent = Math.round(distance);
+            } else {
+                // Show zeros when spacecraft is destroyed
+                document.getElementById('currentSpaceshipSpeed').textContent = '0';
+                document.getElementById('relativeSpaceshipSpeed').textContent = '0';
+                document.getElementById('spaceshipPlanetDistance').textContent = '---';
+            }
         }
 
         // Animation loop
@@ -372,16 +643,18 @@
             lastTime = currentTime;
 
             if (isPlaying && dt < 0.1) { // Cap dt to prevent large jumps
-                updatePhysics(dt);
+                updatePhysics(dt * timeScale);
             }
 
-            render();
+            updateExplosion(currentTime);
+            render(currentTime);
             requestAnimationFrame(animate);
         }
 
         // Controls
         document.getElementById('playPause').addEventListener('click', function() {
             isPlaying = !isPlaying;
+            console.log('Play button clicked, isPlaying:', isPlaying);
             this.textContent = isPlaying ? 'Pause' : 'Play';
             this.classList.toggle('active', isPlaying);
         });
@@ -391,6 +664,13 @@
             document.getElementById('playPause').textContent = 'Play';
             document.getElementById('playPause').classList.remove('active');
             timeDirection = 1;
+            
+            // Reset collision and explosion state
+            collisionOccurred = false;
+            spacecraftActive = true;
+            explosionAlpha = 0;
+            explosionStartTime = 0;
+            
             initializeObjects();
         });
 
@@ -407,9 +687,41 @@
             }
         });
 
+        // Speed control buttons
+        document.querySelectorAll('.speed-btn').forEach(button => {
+            button.addEventListener('click', function() {
+                // Remove active class from all speed buttons
+                document.querySelectorAll('.speed-btn').forEach(btn => btn.classList.remove('active'));
+                // Add active class to clicked button
+                this.classList.add('active');
+                // Update time scale
+                timeScale = parseFloat(this.dataset.speed);
+            });
+        });
+
+        // Single step function
+        function performSingleStep(direction = 1) {
+            const fixedTimeStep = 1/60; // Fixed 60 FPS time step
+            const originalTimeDirection = timeDirection;
+            timeDirection = direction;
+            updatePhysics(fixedTimeStep * timeScale);
+            timeDirection = originalTimeDirection;
+            updateExplosion(performance.now());
+            render(performance.now());
+        }
+
+        // Step buttons
+        document.getElementById('stepForward').addEventListener('click', function() {
+            performSingleStep(1);
+        });
+
+        document.getElementById('stepBackward').addEventListener('click', function() {
+            performSingleStep(-1);
+        });
+
         // Update spaceship parameters when sliders change
         function updateSpaceshipParameters() {
-            if (spaceship && planet) {
+            if (spaceship && planet && spacecraftActive) {
                 const spaceshipSpeed = parseInt(document.getElementById('spaceshipSpeed').value);
                 const spaceshipAngle = parseInt(document.getElementById('spaceshipAngle').value);
 
@@ -456,10 +768,7 @@
         document.getElementById('planetSpeed').addEventListener('input', onPlanetParameterChange);
         document.getElementById('planetMass').addEventListener('input', onPlanetParameterChange);
 
-        // Initialize
-        initializeObjects();
-        updateValueDisplays();
-        requestAnimationFrame(animate);
+        // Note: Initialization moved to image onload callbacks
     </script>
 </body>
 </html>
